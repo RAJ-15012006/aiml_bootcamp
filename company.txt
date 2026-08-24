@@ -1,0 +1,26 @@
+================================================================================
+                    ACME ENTERPRISE SOLUTIONS - COMPANY KNOWLEDGE BASE
+================================================================================
+
+1. COMPANY OVERVIEW AND MISSION
+Acme Enterprise Solutions is a global provider of cloud-native analytics, cybersecurity management, and AI-driven automation software. Founded in 2018, Acme serves over 500 enterprise clients across financial services, healthcare, and retail sectors. Our mission is to accelerate intelligent decision-making through secure, scalable software platforms.
+
+2. CORE PRODUCTS AND SERVICES
+- Acme DataPulse: A real-time data streaming platform built for high-throughput anomaly detection.
+- Acme ShieldX: Enterprise security orchestration, automation, and response (SOAR) solution.
+- Acme AI Studio: A low-code platform for deploying custom enterprise RAG pipelines and LLM agents.
+
+3. REMOTE WORK AND EXPENSE POLICY
+- Full-time remote employees receive a one-time home office setup stipend of up to $1,200 for ergonomic desks, chairs, and monitors.
+- Employees are eligible for a monthly internet reimbursement of $80, submitted by the 5th of each month via Concur.
+- All corporate expense receipts exceeding $25 must be uploaded to Concur for manager approval.
+
+4. HUMAN RESOURCES & WORKING HOURS
+- Standard core working hours are 10:00 AM to 4:00 PM local time.
+- Full-time employees accrue 20 days of Paid Time Off (PTO) per calendar year. Up to 5 unused PTO days can be rolled over to the following year.
+- Parental leave provides 16 weeks of fully paid leave for primary caregivers and 8 weeks for secondary caregivers.
+
+5. CYBERSECURITY AND COMPLIANCE
+- Multi-Factor Authentication (MFA) is mandatory for all corporate systems using hardware security keys or authenticator apps (SMS-based 2FA is prohibited).
+- Passwords must be at least 16 characters in length and expire every 90 days.
+- Remote access requires connecting through the Enterprise WireGuard VPN with active endpoint verification.
