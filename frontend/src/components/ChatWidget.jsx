@@ -113,7 +113,10 @@ export default function ChatWidget({ open, onToggle }) {
       const res = await fetch('/api/ask', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: q }),
+        body: JSON.stringify({
+          question: q,
+          history: messages.map(m => ({ role: m.role, text: m.text }))
+        }),
       })
       const data = await res.json()
       const botMsg = {

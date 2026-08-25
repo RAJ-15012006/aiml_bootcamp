@@ -36,7 +36,8 @@ from langchain_core.documents import Document
 from langchain_chroma import Chroma
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_groq import ChatGroq
-from langchain_core.messages import SystemMessage, HumanMessage
+from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 # ──────────────────────────────────────────────
 # CONFIG  (mirrors rag_company.py)
@@ -44,17 +45,13 @@ from langchain_core.messages import SystemMessage, HumanMessage
 COMPANY_FILE    = ROOT / "company.txt"
 EMBED_MODEL     = "all-MiniLM-L6-v2"
 GROQ_MODEL      = os.environ.get("GROQ_MODEL", "groq/compound")
-TOP_K           = 5
-SCORE_THRESHOLD = 0.30
-CHUNK_SIZE      = 300
-CHUNK_OVERLAP   = 60
 
 FALLBACK_MSG = "I don't know about this. I do not have access to it."
 
 SYSTEM_PROMPT = (
     "You are a company knowledge-base assistant for Acme Enterprise Solutions. "
-    "Your ONLY data source is the context passages provided below. "
-    "You MUST NOT use any knowledge from your training data or the internet. "
+    "Your ONLY data source is the context passages provided below and the conversation history. "
+    "You MUST NOT use any knowledge from outside the context. "
     "If the answer cannot be found in the provided context, respond with EXACTLY this phrase "
     "and nothing else: \"I don't know about this. I do not have access to it.\" "
     "Do NOT add any apology, explanation, or extra text when giving the fallback phrase. "
@@ -71,25 +68,41 @@ _llm: ChatGroq | None = None
 # ──────────────────────────────────────────────
 def _load_and_chunk(path: Path) -> list[Document]:
     raw_text = path.read_text(encoding="utf-8")
-    sections = [s.strip() for s in raw_text.split("\n\n") if s.strip() and not s.strip().startswith("===")]
-    return [
-        Document(page_content=s, metadata={"source": path.name, "section_id": i})
-        for i, s in enumerate(sections)
-    ]
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=500,
+        chunk_overlap=100,
+        separators=["\n\n", "\n- ", "\n", ". ", " "]
+    )
+    return splitter.create_documents(
+        texts=[raw_text],
+        metadatas=[{"source": path.name}]
+    )
 
 
-def _ask(question: str) -> dict:
+def _ask(question: str, history: list[dict] = []) -> dict:
     global _vectorstore, _llm
 
-    results = _vectorstore.similarity_search(question, k=3)
+    results = _vectorstore.similarity_search(question, k=4)
     if not results:
         return {"answer": FALLBACK_MSG, "grounded": False}
 
     context = "\n\n---\n\n".join(doc.page_content for doc in results)
     messages = [
-        SystemMessage(content=SYSTEM_PROMPT),
-        HumanMessage(content=f"Context:\n{context}\n\nQuestion: {question}"),
+        SystemMessage(content=(
+            f"{SYSTEM_PROMPT}\n\n"
+            f"=== OFFICIAL CONTEXT ===\n{context}\n========================="
+        ))
     ]
+
+    for h in history[-6:]:
+        role = h.get("role")
+        content = h.get("text", h.get("content", ""))
+        if role == "user":
+            messages.append(HumanMessage(content=content))
+        elif role == "bot" or role == "assistant":
+            messages.append(AIMessage(content=content))
+
+    messages.append(HumanMessage(content=question))
 
     response = _llm.invoke(messages)
     answer   = response.content.strip()
@@ -100,7 +113,7 @@ def _ask(question: str) -> dict:
         or "do not know" in lower
         or "no access" in lower
         or "not have access" in lower
-        or "not mentioned" in lower
+        or "not mentioned in the context" in lower
     )
 
     if not is_grounded:
@@ -147,7 +160,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "*"],
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
@@ -158,6 +171,7 @@ app.add_middleware(
 # ──────────────────────────────────────────────
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=1000)
+    history: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
 
 class AskResponse(BaseModel):
     answer:    str
@@ -177,5 +191,5 @@ def health():
 def ask(body: AskRequest):
     if _vectorstore is None or _llm is None:
         raise HTTPException(status_code=503, detail="RAG pipeline not ready yet")
-    result = _ask(body.question)
+    result = _ask(body.question, body.history or [])
     return AskResponse(**result)

@@ -11,7 +11,7 @@ from langchain_core.documents import Document
 from langchain_chroma import Chroma
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_groq import ChatGroq
-from langchain_core.messages import SystemMessage, HumanMessage
+from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 
 warnings.filterwarnings("ignore")
 
@@ -163,40 +163,59 @@ def get_api_key() -> str:
 
 
 # ──────────────────────────────────────────────
-# RAG PIPELINE (CACHED)
+# RAG PIPELINE (CACHED WITH RECURSIVE CHUNKING)
 # ──────────────────────────────────────────────
-@st.cache_resource(show_spinner="⚡ Indexing company.txt knowledge base...")
-def init_vectorstore():
-    if not COMPANY_FILE.exists():
-        st.error(f"Knowledge base file `{COMPANY_FILE.name}` not found.")
-        st.stop()
+@st.cache_resource(show_spinner="⚡ Indexing knowledge base...")
+def init_vectorstore(file_content: str, source_name: str):
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-    raw_text = COMPANY_FILE.read_text(encoding="utf-8")
-    # Split cleanly by section blocks
-    sections = [s.strip() for s in raw_text.split("\n\n") if s.strip() and not s.strip().startswith("===")]
-    
-    docs: List[Document] = [
-        Document(page_content=s, metadata={"source": COMPANY_FILE.name, "section_id": i})
-        for i, s in enumerate(sections)
-    ]
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=500,
+        chunk_overlap=100,
+        separators=["\n\n", "\n- ", "\n", ". ", " "]
+    )
+    docs = splitter.create_documents(
+        texts=[file_content],
+        metadatas=[{"source": source_name}]
+    )
 
     embeddings = HuggingFaceEmbeddings(model_name=EMBED_MODEL)
     vectorstore = Chroma.from_documents(docs, embeddings)
     return vectorstore, len(docs)
 
 
-def query_rag(question: str, vectorstore: Chroma, api_key: str, model_name: str) -> dict:
-    # Retrieve top 3 relevant sections
-    results = vectorstore.similarity_search(question, k=3)
+def query_rag(
+    question: str,
+    vectorstore: Chroma,
+    api_key: str,
+    model_name: str,
+    chat_history: list[dict]
+) -> dict:
+    # Retrieve top 4 relevant chunks
+    results = vectorstore.similarity_search(question, k=4)
     if not results:
         return {"answer": FALLBACK_MSG, "grounded": False}
 
     context = "\n\n---\n\n".join(doc.page_content for doc in results)
 
+    # Build messages with System prompt + Context + History + New Question
     messages = [
-        SystemMessage(content=SYSTEM_PROMPT),
-        HumanMessage(content=f"Context:\n{context}\n\nQuestion: {question}"),
+        SystemMessage(content=(
+            f"{SYSTEM_PROMPT}\n\n"
+            f"=== OFFICIAL CONTEXT ===\n{context}\n========================="
+        ))
     ]
+
+    # Include recent conversation turns (last 6 messages) for multi-turn awareness
+    for h in chat_history[-6:]:
+        if h["role"] == "user":
+            messages.append(HumanMessage(content=h["content"]))
+        elif h["role"] == "assistant" and not h["content"].startswith("👋"):
+            # Strip the source footer badge from history message if present
+            clean_content = h["content"].split("\n\n---")[0]
+            messages.append(AIMessage(content=clean_content))
+
+    messages.append(HumanMessage(content=question))
 
     llm = ChatGroq(model=model_name, temperature=0.0, api_key=api_key)
     response = llm.invoke(messages)
@@ -208,7 +227,7 @@ def query_rag(question: str, vectorstore: Chroma, api_key: str, model_name: str)
         or "do not know" in lower
         or "no access" in lower
         or "not have access" in lower
-        or "not mentioned" in lower
+        or "not mentioned in the context" in lower
     )
 
     if not is_grounded:
@@ -242,10 +261,20 @@ with st.sidebar:
 
     st.markdown("---")
     st.markdown("### 📚 Knowledge Base")
-    st.caption("All answers are strictly grounded on `company.txt`.")
-    with st.expander("View company.txt content"):
-        if COMPANY_FILE.exists():
-            st.text(COMPANY_FILE.read_text(encoding="utf-8"))
+    
+    # Custom .txt file uploader
+    uploaded_file = st.file_uploader("Upload custom .txt document", type=["txt"])
+    
+    if uploaded_file is not None:
+        source_name = uploaded_file.name
+        file_content = uploaded_file.getvalue().decode("utf-8")
+        st.success(f"📄 Loaded `{source_name}`")
+    else:
+        source_name = COMPANY_FILE.name
+        file_content = COMPANY_FILE.read_text(encoding="utf-8") if COMPANY_FILE.exists() else ""
+
+    with st.expander(f"View `{source_name}` content"):
+        st.text(file_content[:3000] + ("..." if len(file_content) > 3000 else ""))
 
     st.markdown("---")
     if st.button("🧹 Clear Chat History"):
@@ -256,7 +285,11 @@ with st.sidebar:
 # ──────────────────────────────────────────────
 # MAIN UI
 # ──────────────────────────────────────────────
-vectorstore, num_chunks = init_vectorstore()
+if not file_content:
+    st.error("No knowledge base content available.")
+    st.stop()
+
+vectorstore, num_chunks = init_vectorstore(file_content, source_name)
 
 # Hero Header
 st.markdown('<span class="badge-neon">✦ Enterprise AI & Cybersecurity Hub ✦</span>', unsafe_allow_html=True)
@@ -288,7 +321,7 @@ tab_chat, tab_products, tab_policies = st.tabs(["💬 AI Knowledge Assistant", "
 # ── TAB 1: AI Chat ──
 with tab_chat:
     st.markdown("### Ask Acme Assistant")
-    st.caption("Ask anything about Acme ES products, remote expense policies, working hours, or security requirements.")
+    st.caption("Ask anything about products, remote expense policies, working hours, or security requirements. Context history is remembered across questions!")
 
     # Initialize messages
     if "messages" not in st.session_state:
@@ -306,8 +339,8 @@ with tab_chat:
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
 
-    # Chat input
-    if prompt := st.chat_input("Ask a question about Acme Enterprise Solutions..."):
+    # Chat input (always open & ready for next questions)
+    if prompt := st.chat_input("Ask a question about the document..."):
         active_key = get_api_key()
         if not active_key or not active_key.startswith("gsk_"):
             st.error("Please provide a valid Groq API Key in the left sidebar to start chatting.")
@@ -317,13 +350,19 @@ with tab_chat:
             with st.chat_message("user"):
                 st.markdown(prompt)
 
-            # Query RAG
+            # Query RAG with conversational history
             with st.chat_message("assistant"):
                 with st.spinner("Searching knowledge base..."):
-                    result = query_rag(prompt, vectorstore, active_key, model_option)
+                    result = query_rag(
+                        prompt,
+                        vectorstore,
+                        active_key,
+                        model_option,
+                        st.session_state["messages"]
+                    )
                     answer = result["answer"]
                     if result["grounded"]:
-                        badge = "\n\n---\n*`Source: company.txt`*"
+                        badge = f"\n\n---\n*`Source: {source_name}`*"
                         final_response = answer + badge
                     else:
                         badge = "\n\n---\n*🔒 `Query outside company knowledge base`*"
