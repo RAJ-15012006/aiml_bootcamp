@@ -171,19 +171,14 @@ def init_vectorstore():
         st.error(f"Knowledge base file `{COMPANY_FILE.name}` not found.")
         st.stop()
 
-    text = COMPANY_FILE.read_text(encoding="utf-8")
-    docs: List[Document] = []
-    start, chunk_id = 0, 0
-    while start < len(text):
-        end = min(start + CHUNK_SIZE, len(text))
-        chunk_text = text[start:end].strip()
-        if chunk_text:
-            docs.append(Document(
-                page_content=chunk_text,
-                metadata={"source": COMPANY_FILE.name, "chunk_id": chunk_id},
-            ))
-        start += CHUNK_SIZE - CHUNK_OVERLAP
-        chunk_id += 1
+    raw_text = COMPANY_FILE.read_text(encoding="utf-8")
+    # Split cleanly by section blocks
+    sections = [s.strip() for s in raw_text.split("\n\n") if s.strip() and not s.strip().startswith("===")]
+    
+    docs: List[Document] = [
+        Document(page_content=s, metadata={"source": COMPANY_FILE.name, "section_id": i})
+        for i, s in enumerate(sections)
+    ]
 
     embeddings = HuggingFaceEmbeddings(model_name=EMBED_MODEL)
     vectorstore = Chroma.from_documents(docs, embeddings)
@@ -191,20 +186,13 @@ def init_vectorstore():
 
 
 def query_rag(question: str, vectorstore: Chroma, api_key: str, model_name: str) -> dict:
-    results = vectorstore.similarity_search_with_relevance_scores(question, k=5)
+    # Retrieve top 3 relevant sections
+    results = vectorstore.similarity_search(question, k=3)
     if not results:
-        return {"answer": FALLBACK_MSG, "grounded": False, "top_score": 0.0}
+        return {"answer": FALLBACK_MSG, "grounded": False}
 
-    top_score = results[0][1]
+    context = "\n\n---\n\n".join(doc.page_content for doc in results)
 
-    # Layer 1 Guard: Semantic threshold
-    if top_score < SCORE_THRESHOLD:
-        return {"answer": FALLBACK_MSG, "grounded": False, "top_score": top_score}
-
-    # Build context
-    context = "\n\n---\n\n".join(doc.page_content for doc, _ in results)
-
-    # Layer 2 Guard: Strict LLM prompt
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),
         HumanMessage(content=f"Context:\n{context}\n\nQuestion: {question}"),
@@ -215,11 +203,18 @@ def query_rag(question: str, vectorstore: Chroma, api_key: str, model_name: str)
     answer = response.content.strip()
 
     lower = answer.lower()
-    if ("don't know" in lower or "do not know" in lower
-            or "no access" in lower or "not have access" in lower):
-        return {"answer": FALLBACK_MSG, "grounded": False, "top_score": top_score}
+    is_grounded = not (
+        "don't know" in lower
+        or "do not know" in lower
+        or "no access" in lower
+        or "not have access" in lower
+        or "not mentioned" in lower
+    )
 
-    return {"answer": answer, "grounded": True, "top_score": top_score}
+    if not is_grounded:
+        return {"answer": FALLBACK_MSG, "grounded": False}
+
+    return {"answer": answer, "grounded": True}
 
 
 # ──────────────────────────────────────────────
@@ -328,7 +323,7 @@ with tab_chat:
                     result = query_rag(prompt, vectorstore, active_key, model_option)
                     answer = result["answer"]
                     if result["grounded"]:
-                        badge = f"\n\n---\n*`Source: company.txt` | `Relevance Score: {result['top_score']:.2f}`*"
+                        badge = "\n\n---\n*`Source: company.txt`*"
                         final_response = answer + badge
                     else:
                         badge = "\n\n---\n*🔒 `Query outside company knowledge base`*"

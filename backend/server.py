@@ -70,34 +70,22 @@ _llm: ChatGroq | None = None
 # RAG HELPERS
 # ──────────────────────────────────────────────
 def _load_and_chunk(path: Path) -> list[Document]:
-    text = path.read_text(encoding="utf-8")
-    docs, start, chunk_id = [], 0, 0
-    while start < len(text):
-        end        = min(start + CHUNK_SIZE, len(text))
-        chunk_text = text[start:end].strip()
-        if chunk_text:
-            docs.append(Document(
-                page_content=chunk_text,
-                metadata={"source": path.name, "chunk_id": chunk_id},
-            ))
-        start += CHUNK_SIZE - CHUNK_OVERLAP
-        chunk_id += 1
-    return docs
+    raw_text = path.read_text(encoding="utf-8")
+    sections = [s.strip() for s in raw_text.split("\n\n") if s.strip() and not s.strip().startswith("===")]
+    return [
+        Document(page_content=s, metadata={"source": path.name, "section_id": i})
+        for i, s in enumerate(sections)
+    ]
 
 
 def _ask(question: str) -> dict:
     global _vectorstore, _llm
 
-    results = _vectorstore.similarity_search_with_relevance_scores(question, k=TOP_K)
+    results = _vectorstore.similarity_search(question, k=3)
     if not results:
-        return {"answer": FALLBACK_MSG, "grounded": False, "top_score": 0.0}
+        return {"answer": FALLBACK_MSG, "grounded": False}
 
-    top_score = results[0][1]
-
-    if top_score < SCORE_THRESHOLD:
-        return {"answer": FALLBACK_MSG, "grounded": False, "top_score": top_score}
-
-    context = "\n\n---\n\n".join(doc.page_content for doc, _ in results)
+    context = "\n\n---\n\n".join(doc.page_content for doc in results)
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),
         HumanMessage(content=f"Context:\n{context}\n\nQuestion: {question}"),
@@ -107,11 +95,18 @@ def _ask(question: str) -> dict:
     answer   = response.content.strip()
 
     lower = answer.lower()
-    if ("don't know" in lower or "do not know" in lower
-            or "no access" in lower or "not have access" in lower):
-        return {"answer": FALLBACK_MSG, "grounded": False, "top_score": top_score}
+    is_grounded = not (
+        "don't know" in lower
+        or "do not know" in lower
+        or "no access" in lower
+        or "not have access" in lower
+        or "not mentioned" in lower
+    )
 
-    return {"answer": answer, "grounded": True, "top_score": top_score}
+    if not is_grounded:
+        return {"answer": FALLBACK_MSG, "grounded": False}
+
+    return {"answer": answer, "grounded": True}
 
 
 # ──────────────────────────────────────────────
