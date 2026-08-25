@@ -167,17 +167,25 @@ def get_api_key() -> str:
 # ──────────────────────────────────────────────
 @st.cache_resource(show_spinner="⚡ Indexing knowledge base...")
 def init_vectorstore(file_content: str, source_name: str):
-    from langchain_text_splitters import RecursiveCharacterTextSplitter
-
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=500,
-        chunk_overlap=100,
-        separators=["\n\n", "\n- ", "\n", ". ", " "]
-    )
-    docs = splitter.create_documents(
-        texts=[file_content],
-        metadatas=[{"source": source_name}]
-    )
+    docs: List[Document] = []
+    try:
+        from langchain_text_splitters import RecursiveCharacterTextSplitter
+        splitter = RecursiveCharacterTextSplitter(
+            chunk_size=500,
+            chunk_overlap=100,
+            separators=["\n\n", "\n- ", "\n", ". ", " "]
+        )
+        docs = splitter.create_documents(
+            texts=[file_content],
+            metadatas=[{"source": source_name}]
+        )
+    except Exception:
+        # Fallback split
+        sections = [s.strip() for s in file_content.split("\n\n") if s.strip() and not s.strip().startswith("===")]
+        docs = [
+            Document(page_content=s, metadata={"source": source_name, "section_id": i})
+            for i, s in enumerate(sections)
+        ]
 
     embeddings = HuggingFaceEmbeddings(model_name=EMBED_MODEL)
     vectorstore = Chroma.from_documents(docs, embeddings)
