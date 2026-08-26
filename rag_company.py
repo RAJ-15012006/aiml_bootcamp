@@ -18,6 +18,8 @@ Fallback message for out-of-scope questions:
 
 from __future__ import annotations
 
+import io
+import json
 import os
 import warnings
 from pathlib import Path
@@ -72,6 +74,62 @@ def load_and_chunk(file_path: Path) -> list[Document]:
     while start < len(text):
         end = min(start + CHUNK_SIZE, len(text))
         chunk_text = text[start:end].strip()
+        if chunk_text:
+            docs.append(Document(
+                page_content=chunk_text,
+                metadata={"source": file_path.name, "chunk_id": chunk_id}
+            ))
+        start += CHUNK_SIZE - CHUNK_OVERLAP
+        chunk_id += 1
+    return docs
+
+
+def load_and_chunk_any(file_path: Path) -> list[Document]:
+    """
+    Multi-format loader: reads .txt, .pdf, or .json and returns Document chunks.
+
+    - .txt  : read as plain text
+    - .pdf  : extract page-by-page using pypdf
+    - .json : parse and pretty-dump to string context
+
+    Falls back to load_and_chunk() for .txt files for backwards compatibility.
+    """
+    ext = file_path.suffix.lower()
+
+    if ext == ".txt":
+        return load_and_chunk(file_path)
+
+    elif ext == ".pdf":
+        try:
+            import pypdf
+            reader = pypdf.PdfReader(str(file_path))
+            pages = []
+            for page in reader.pages:
+                text = page.extract_text()
+                if text:
+                    pages.append(text.strip())
+            raw_text = "\n\n".join(pages)
+        except Exception as e:
+            raise RuntimeError(f"Failed to parse PDF '{file_path.name}': {e}")
+
+    elif ext == ".json":
+        try:
+            with open(file_path, "r", encoding="utf-8") as f:
+                parsed = json.load(f)
+            raw_text = json.dumps(parsed, indent=2, ensure_ascii=False)
+        except json.JSONDecodeError as e:
+            raise RuntimeError(f"Invalid JSON '{file_path.name}': {e}")
+
+    else:
+        raise ValueError(f"Unsupported file type: {ext}. Supported: .txt, .pdf, .json")
+
+    # Chunk the extracted text
+    docs = []
+    start = 0
+    chunk_id = 0
+    while start < len(raw_text):
+        end = min(start + CHUNK_SIZE, len(raw_text))
+        chunk_text = raw_text[start:end].strip()
         if chunk_text:
             docs.append(Document(
                 page_content=chunk_text,
@@ -168,6 +226,7 @@ def ask_rag(question: str, vectorstore: Chroma, llm: ChatGroq) -> dict:
 # 5. INTERACTIVE LOOP
 # ──────────────────────────────────────────────
 def main():
+    import sys
     load_dotenv(override=True)
     api_key = os.environ.get("GROQ_API_KEY", "")
 
@@ -175,18 +234,27 @@ def main():
         print("[ERROR] GROQ_API_KEY not found or invalid in .env file.")
         return
 
+    # Accept an optional file argument: python rag_company.py myfile.pdf
+    if len(sys.argv) > 1:
+        target_file = Path(sys.argv[1])
+        if not target_file.exists():
+            print(f"[ERROR] File not found: {target_file}")
+            return
+    else:
+        target_file = COMPANY_FILE
+
     print("=" * 60)
-    print("  Company Knowledge-Base RAG  (source: company.txt)")
+    print(f"  RAG Knowledge-Base  (source: {target_file.name})")
     print("=" * 60)
     print("Loading documents and building vector store …", flush=True)
 
-    docs = load_and_chunk(COMPANY_FILE)
+    docs = load_and_chunk_any(target_file)
     vectorstore = build_vectorstore(docs)
     llm = build_llm(api_key)
 
-    print(f"✓  {len(docs)} chunks indexed from {COMPANY_FILE.name}")
+    print(f"✓  {len(docs)} chunks indexed from {target_file.name}")
     print("✓  Vector store ready (embedding model: all-MiniLM-L6-v2)")
-    print("✓  Groq LLM ready (model: llama-3.3-70b-versatile)")
+    print(f"✓  Groq LLM ready (model: {GROQ_MODEL})")
     print("\nType your question. Type 'exit' or 'quit' to stop.\n")
 
     while True:
@@ -206,7 +274,7 @@ def main():
 
         print(f"\nAssistant: {result['answer']}")
         if result["grounded"]:
-            print(f"  [Source: company.txt | top similarity score: {result['top_score']:.3f}]")
+            print(f"  [Source: {target_file.name} | top similarity score: {result['top_score']:.3f}]")
         print()
 
 

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import json
 import os
 import warnings
 from pathlib import Path
@@ -37,6 +39,48 @@ SYSTEM_PROMPT = (
     "Do NOT add any apology, explanation, or extra text when giving the fallback phrase. "
     "When you do answer, be concise and base every sentence strictly on the context."
 )
+
+
+# ──────────────────────────────────────────────
+# MULTI-FORMAT TEXT EXTRACTION
+# ──────────────────────────────────────────────
+def extract_text_from_file(uploaded_file) -> str:
+    """
+    Extract raw text from an uploaded Streamlit file object.
+    Supports: .txt, .pdf, .json
+    """
+    filename = uploaded_file.name
+    ext = Path(filename).suffix.lower()
+    data = uploaded_file.read()
+
+    if ext == ".txt":
+        return data.decode("utf-8", errors="replace")
+
+    elif ext == ".pdf":
+        try:
+            import pypdf
+            reader = pypdf.PdfReader(io.BytesIO(data))
+            pages = []
+            for page in reader.pages:
+                text = page.extract_text()
+                if text:
+                    pages.append(text.strip())
+            return "\n\n".join(pages)
+        except Exception as e:
+            st.error(f"Failed to parse PDF: {e}")
+            return ""
+
+    elif ext == ".json":
+        try:
+            parsed = json.loads(data.decode("utf-8", errors="replace"))
+            return json.dumps(parsed, indent=2, ensure_ascii=False)
+        except json.JSONDecodeError as e:
+            st.error(f"Invalid JSON: {e}")
+            return ""
+
+    else:
+        st.error(f"Unsupported file type: {ext}")
+        return ""
 
 # ──────────────────────────────────────────────
 # PAGE CONFIG & CUSTOM UI 3.0 CSS
@@ -268,15 +312,28 @@ with st.sidebar:
     )
 
     st.markdown("---")
-    st.markdown("### 📚 Knowledge Base")
-    
-    # Custom .txt file uploader
-    uploaded_file = st.file_uploader("Upload custom .txt document", type=["txt"])
-    
+    st.markdown("### 📥 Import Document")
+    st.caption("Accepted: `.txt` · `.pdf` · `.json`")
+
+    # Multi-format file uploader
+    uploaded_file = st.file_uploader(
+        "Upload document",
+        type=["txt", "pdf", "json"],
+        help="Upload a .txt, .pdf, or .json file to use as the knowledge base."
+    )
+
     if uploaded_file is not None:
         source_name = uploaded_file.name
-        file_content = uploaded_file.getvalue().decode("utf-8")
-        st.success(f"📄 Loaded `{source_name}`")
+        ext = Path(source_name).suffix.lower()
+        ext_label = {"txt": "📄 TXT", "pdf": "📕 PDF", "json": "🗂 JSON"}.get(ext.lstrip("."), ext.upper())
+        with st.spinner(f"Extracting text from {ext_label}..."):
+            file_content = extract_text_from_file(uploaded_file)
+        if file_content:
+            st.success(f"{ext_label} loaded: `{source_name}`")
+        else:
+            st.error("Could not extract text. Please try another file.")
+            source_name = COMPANY_FILE.name
+            file_content = COMPANY_FILE.read_text(encoding="utf-8") if COMPANY_FILE.exists() else ""
     else:
         source_name = COMPANY_FILE.name
         file_content = COMPANY_FILE.read_text(encoding="utf-8") if COMPANY_FILE.exists() else ""

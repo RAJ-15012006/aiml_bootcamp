@@ -4,28 +4,35 @@ backend/server.py
 FastAPI server that exposes the RAG pipeline as a REST API.
 
 Endpoints:
-  POST /api/ask   { "question": "..." }
-                  → { "answer": "...", "grounded": bool }
+  POST /api/ask        { "question": "...", "history": [...] }
+                       → { "answer": "...", "grounded": bool, "top_score": float }
 
-  GET  /api/health → { "status": "ok" }
+  POST /api/upload     multipart/form-data  file=<.txt | .pdf | .json>
+                       → { "status": "ok", "source": "filename", "chunks": N }
 
-The RAG pipeline is initialized ONCE on startup (expensive model loading
-happens only at boot time, not per request).
+  GET  /api/source     → { "source": "filename" }
+  GET  /api/health     → { "status": "ok" }
+
+The RAG pipeline is initialized ONCE on startup from company.txt.
+When /api/upload is called the vector store is rebuilt from the uploaded file.
+Supported file types: .txt, .pdf, .json
 """
 
 from __future__ import annotations
 
+import io
+import json
 import os
 import sys
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-# ── Make sure the project root is on sys.path so we can import rag_company ──
+# ── Make sure the project root is on sys.path ──
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT))
 
@@ -40,43 +47,95 @@ from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 # ──────────────────────────────────────────────
-# CONFIG  (mirrors rag_company.py)
+# CONFIG
 # ──────────────────────────────────────────────
-COMPANY_FILE    = ROOT / "company.txt"
-EMBED_MODEL     = "all-MiniLM-L6-v2"
-GROQ_MODEL      = os.environ.get("GROQ_MODEL", "groq/compound")
+COMPANY_FILE = ROOT / "company.txt"
+EMBED_MODEL  = "all-MiniLM-L6-v2"
+GROQ_MODEL   = os.environ.get("GROQ_MODEL", "groq/compound")
 
 FALLBACK_MSG = "I don't know about this. I do not have access to it."
 
 SYSTEM_PROMPT = (
-    "You are a company knowledge-base assistant for Acme Enterprise Solutions. "
+    "You are a knowledge-base assistant. "
     "Your ONLY data source is the context passages provided below and the conversation history. "
     "You MUST NOT use any knowledge from outside the context. "
     "If the answer cannot be found in the provided context, respond with EXACTLY this phrase "
-    "and nothing else: \"I don't know about this. I do not have access to it.\" "
+    'and nothing else: "I don\'t know about this. I do not have access to it." '
     "Do NOT add any apology, explanation, or extra text when giving the fallback phrase. "
     "When you do answer, be concise and base every sentence strictly on the context."
 )
 
+ALLOWED_EXTENSIONS = {".txt", ".pdf", ".json"}
+
 # ── Global pipeline objects (initialized at startup) ──
 _vectorstore: Chroma | None = None
 _llm: ChatGroq | None = None
+_embeddings: HuggingFaceEmbeddings | None = None
+_current_source: str = COMPANY_FILE.name
+
+
+# ──────────────────────────────────────────────
+# TEXT EXTRACTION HELPERS
+# ──────────────────────────────────────────────
+
+def _extract_text_from_txt(data: bytes) -> str:
+    return data.decode("utf-8", errors="replace")
+
+
+def _extract_text_from_pdf(data: bytes) -> str:
+    try:
+        import pypdf
+        reader = pypdf.PdfReader(io.BytesIO(data))
+        pages = []
+        for page in reader.pages:
+            text = page.extract_text()
+            if text:
+                pages.append(text.strip())
+        return "\n\n".join(pages)
+    except Exception as e:
+        raise ValueError(f"Failed to parse PDF: {e}")
+
+
+def _extract_text_from_json(data: bytes) -> str:
+    try:
+        raw = data.decode("utf-8", errors="replace")
+        parsed = json.loads(raw)
+        return json.dumps(parsed, indent=2, ensure_ascii=False)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"Invalid JSON file: {e}")
+
+
+def _extract_text(filename: str, data: bytes) -> str:
+    ext = Path(filename).suffix.lower()
+    if ext == ".txt":
+        return _extract_text_from_txt(data)
+    elif ext == ".pdf":
+        return _extract_text_from_pdf(data)
+    elif ext == ".json":
+        return _extract_text_from_json(data)
+    else:
+        raise ValueError(f"Unsupported file type: {ext}. Allowed: .txt, .pdf, .json")
 
 
 # ──────────────────────────────────────────────
 # RAG HELPERS
 # ──────────────────────────────────────────────
-def _load_and_chunk(path: Path) -> list[Document]:
-    raw_text = path.read_text(encoding="utf-8")
+
+def _chunk_text(text: str, source_name: str) -> list[Document]:
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=500,
         chunk_overlap=100,
         separators=["\n\n", "\n- ", "\n", ". ", " "]
     )
     return splitter.create_documents(
-        texts=[raw_text],
-        metadatas=[{"source": path.name}]
+        texts=[text],
+        metadatas=[{"source": source_name}]
     )
+
+
+def _build_vectorstore(docs: list[Document]) -> Chroma:
+    global _embeddings
+    return Chroma.from_documents(docs, _embeddings)
 
 
 def _ask(question: str, history: list[dict] = []) -> dict:
@@ -84,7 +143,7 @@ def _ask(question: str, history: list[dict] = []) -> dict:
 
     results = _vectorstore.similarity_search(question, k=4)
     if not results:
-        return {"answer": FALLBACK_MSG, "grounded": False}
+        return {"answer": FALLBACK_MSG, "grounded": False, "top_score": 0.0}
 
     context = "\n\n---\n\n".join(doc.page_content for doc in results)
     messages = [
@@ -99,7 +158,7 @@ def _ask(question: str, history: list[dict] = []) -> dict:
         content = h.get("text", h.get("content", ""))
         if role == "user":
             messages.append(HumanMessage(content=content))
-        elif role == "bot" or role == "assistant":
+        elif role in ("bot", "assistant"):
             messages.append(AIMessage(content=content))
 
     messages.append(HumanMessage(content=question))
@@ -117,9 +176,9 @@ def _ask(question: str, history: list[dict] = []) -> dict:
     )
 
     if not is_grounded:
-        return {"answer": FALLBACK_MSG, "grounded": False}
+        return {"answer": FALLBACK_MSG, "grounded": False, "top_score": 0.0}
 
-    return {"answer": answer, "grounded": True}
+    return {"answer": answer, "grounded": True, "top_score": 0.0}
 
 
 # ──────────────────────────────────────────────
@@ -127,40 +186,45 @@ def _ask(question: str, history: list[dict] = []) -> dict:
 # ──────────────────────────────────────────────
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Load models and build vector store once at startup."""
-    global _vectorstore, _llm
+    """Load models and build vector store once at startup from company.txt."""
+    global _vectorstore, _llm, _embeddings, _current_source
 
     api_key = os.environ.get("GROQ_API_KEY", "")
     if not api_key or not api_key.startswith("gsk_"):
         raise RuntimeError("GROQ_API_KEY not found or invalid in .env")
 
-    print("⏳  Loading embeddings model…")
-    embeddings = HuggingFaceEmbeddings(model_name=EMBED_MODEL)
+    print("Loading embeddings model...")
+    _embeddings = HuggingFaceEmbeddings(model_name=EMBED_MODEL)
 
-    print("⏳  Chunking company.txt and building vector store…")
-    docs        = _load_and_chunk(COMPANY_FILE)
-    _vectorstore = Chroma.from_documents(docs, embeddings)
+    print(f"Chunking {COMPANY_FILE.name} and building vector store...")
+    text = COMPANY_FILE.read_text(encoding="utf-8")
+    docs = _chunk_text(text, COMPANY_FILE.name)
+    _vectorstore = _build_vectorstore(docs)
+    _current_source = COMPANY_FILE.name
 
-    print("⏳  Initializing Groq LLM…")
+    print("Initializing Groq LLM...")
     _llm = ChatGroq(model=GROQ_MODEL, temperature=0.0, api_key=api_key)
 
-    print(f"✅  RAG pipeline ready — {len(docs)} chunks indexed from {COMPANY_FILE.name}")
+    print(f"RAG pipeline ready — {len(docs)} chunks indexed from {COMPANY_FILE.name}")
     yield
-    print("👋  Shutting down")
+    print("Shutting down")
 
 
 # ──────────────────────────────────────────────
 # FASTAPI APP
 # ──────────────────────────────────────────────
 app = FastAPI(
-    title="Acme Enterprise Solutions — AI API",
-    version="1.0.0",
+    title="RAG Knowledge-Base API",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "*"],
+    allow_origins=[
+        "http://localhost:5173", "http://127.0.0.1:5173",
+        "http://localhost:8501", "http://127.0.0.1:8501", "*"
+    ],
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
@@ -170,7 +234,7 @@ app.add_middleware(
 # SCHEMAS
 # ──────────────────────────────────────────────
 class AskRequest(BaseModel):
-    question: str = Field(..., min_length=1, max_length=1000)
+    question: str = Field(..., min_length=1, max_length=2000)
     history: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
 
 class AskResponse(BaseModel):
@@ -178,13 +242,80 @@ class AskResponse(BaseModel):
     grounded:  bool
     top_score: float = 0.0
 
+class UploadResponse(BaseModel):
+    status:  str
+    source:  str
+    chunks:  int
+    message: str
+
+class SourceResponse(BaseModel):
+    source: str
+
 
 # ──────────────────────────────────────────────
 # ROUTES
 # ──────────────────────────────────────────────
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "model": GROQ_MODEL, "source": COMPANY_FILE.name}
+    return {
+        "status": "ok",
+        "model": GROQ_MODEL,
+        "source": _current_source,
+        "supported_formats": list(ALLOWED_EXTENSIONS),
+    }
+
+
+@app.get("/api/source", response_model=SourceResponse)
+def get_source():
+    """Return the name of the currently loaded document."""
+    return SourceResponse(source=_current_source)
+
+
+@app.post("/api/upload", response_model=UploadResponse)
+async def upload_document(file: UploadFile = File(...)):
+    """
+    Upload a .txt, .pdf, or .json file to replace the current knowledge base.
+    The vector store is rebuilt in-memory from the uploaded document.
+    Supported types: .txt  .pdf  .json
+    """
+    global _vectorstore, _current_source
+
+    if _embeddings is None:
+        raise HTTPException(status_code=503, detail="RAG pipeline not ready yet")
+
+    filename = file.filename or "uploaded_file"
+    ext = Path(filename).suffix.lower()
+
+    if ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file type '{ext}'. Allowed: .txt, .pdf, .json"
+        )
+
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+
+    try:
+        text = _extract_text(filename, data)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    if not text.strip():
+        raise HTTPException(status_code=422, detail="Could not extract any text from the uploaded file")
+
+    docs = _chunk_text(text, filename)
+    _vectorstore = _build_vectorstore(docs)
+    _current_source = filename
+
+    print(f"Re-indexed: {filename} -> {len(docs)} chunks")
+
+    return UploadResponse(
+        status="ok",
+        source=filename,
+        chunks=len(docs),
+        message=f"Successfully indexed '{filename}' ({len(docs)} chunks). You can now ask questions about it."
+    )
 
 
 @app.post("/api/ask", response_model=AskResponse)
