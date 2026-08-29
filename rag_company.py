@@ -44,7 +44,7 @@ SCORE_THRESHOLD = 0.30       # cosine similarity; below this → fallback
 CHUNK_SIZE      = 300        # characters per chunk
 CHUNK_OVERLAP   = 60         # overlap between chunks
 
-FALLBACK_MSG = "I don't know about this. I do not have access to it."
+FALLBACK_MSG = "I don't know the answer and I don't have access to it."
 
 # System prompt: strictly grounded, no external knowledge
 SYSTEM_PROMPT = (
@@ -52,7 +52,7 @@ SYSTEM_PROMPT = (
     "Your ONLY data source is the context passages provided below. "
     "You MUST NOT use any knowledge from your training data or the internet. "
     "If the answer cannot be found in the provided context, respond with EXACTLY this phrase "
-    "and nothing else: \"I don't know about this. I do not have access to it.\" "
+    "and nothing else: \"I don't know the answer and I don't have access to it.\" "
     "Do NOT add any apology, explanation, or extra text when giving the fallback phrase. "
     "When you do answer, be concise and base every sentence strictly on the context."
 )

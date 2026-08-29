@@ -28,14 +28,14 @@ SCORE_THRESHOLD = 0.30
 CHUNK_SIZE = 300
 CHUNK_OVERLAP = 60
 
-FALLBACK_MSG = "I don't know about this. I do not have access to it."
+FALLBACK_MSG = "I don't know the answer and I don't have access to it."
 
 SYSTEM_PROMPT = (
     "You are a company knowledge-base assistant for Acme Enterprise Solutions. "
     "Your ONLY data source is the context passages provided below. "
     "You MUST NOT use any knowledge from your training data or the internet. "
     "If the answer cannot be found in the provided context, respond with EXACTLY this phrase "
-    "and nothing else: \"I don't know about this. I do not have access to it.\" "
+    "and nothing else: \"I don't know the answer and I don't have access to it.\" "
     "Do NOT add any apology, explanation, or extra text when giving the fallback phrase. "
     "When you do answer, be concise and base every sentence strictly on the context."
 )

@@ -53,14 +53,14 @@ COMPANY_FILE = ROOT / "company.txt"
 EMBED_MODEL  = "all-MiniLM-L6-v2"
 GROQ_MODEL   = os.environ.get("GROQ_MODEL", "groq/compound")
 
-FALLBACK_MSG = "I don't know about this. I do not have access to it."
+FALLBACK_MSG = "I don't know the answer and I don't have access to it."
 
 SYSTEM_PROMPT = (
     "You are a knowledge-base assistant. "
     "Your ONLY data source is the context passages provided below and the conversation history. "
     "You MUST NOT use any knowledge from outside the context. "
     "If the answer cannot be found in the provided context, respond with EXACTLY this phrase "
-    'and nothing else: "I don\'t know about this. I do not have access to it." '
+    'and nothing else: "I don\'t know the answer and I don\'t have access to it." '
     "Do NOT add any apology, explanation, or extra text when giving the fallback phrase. "
     "When you do answer, be concise and base every sentence strictly on the context."
 )
