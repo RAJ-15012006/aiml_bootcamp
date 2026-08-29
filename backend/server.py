@@ -272,10 +272,10 @@ def get_source():
 
 
 @app.post("/api/upload", response_model=UploadResponse)
-async def upload_document(file: UploadFile = File(...)):
+async def upload_document(files: List[UploadFile] = File(...)):
     """
-    Upload a .txt, .pdf, or .json file to replace the current knowledge base.
-    The vector store is rebuilt in-memory from the uploaded document.
+    Upload one or more .txt, .pdf, or .json files to replace the current knowledge base.
+    The vector store is rebuilt in-memory from all uploaded documents combined.
     Supported types: .txt  .pdf  .json
     """
     global _vectorstore, _current_source
@@ -283,38 +283,48 @@ async def upload_document(file: UploadFile = File(...)):
     if _embeddings is None:
         raise HTTPException(status_code=503, detail="RAG pipeline not ready yet")
 
-    filename = file.filename or "uploaded_file"
-    ext = Path(filename).suffix.lower()
+    if not files:
+        raise HTTPException(status_code=400, detail="No files uploaded")
 
-    if ext not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unsupported file type '{ext}'. Allowed: .txt, .pdf, .json"
-        )
+    all_docs = []
+    source_names = []
 
-    data = await file.read()
-    if not data:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+    for file in files:
+        filename = file.filename or "uploaded_file"
+        ext = Path(filename).suffix.lower()
 
-    try:
-        text = _extract_text(filename, data)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
+        if ext not in ALLOWED_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported file type '{ext}' for file '{filename}'. Allowed: .txt, .pdf, .json"
+            )
 
-    if not text.strip():
-        raise HTTPException(status_code=422, detail="Could not extract any text from the uploaded file")
+        data = await file.read()
+        if not data:
+            raise HTTPException(status_code=400, detail=f"Uploaded file '{filename}' is empty")
 
-    docs = _chunk_text(text, filename)
-    _vectorstore = _build_vectorstore(docs)
-    _current_source = filename
+        try:
+            text = _extract_text(filename, data)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
 
-    print(f"Re-indexed: {filename} -> {len(docs)} chunks")
+        if not text.strip():
+            raise HTTPException(status_code=422, detail=f"Could not extract any text from '{filename}'")
+
+        docs = _chunk_text(text, filename)
+        all_docs.extend(docs)
+        source_names.append(filename)
+
+    _vectorstore = _build_vectorstore(all_docs)
+    _current_source = " + ".join(source_names)
+
+    print(f"Re-indexed: {_current_source} -> {len(all_docs)} chunks")
 
     return UploadResponse(
         status="ok",
-        source=filename,
-        chunks=len(docs),
-        message=f"Successfully indexed '{filename}' ({len(docs)} chunks). You can now ask questions about it."
+        source=_current_source,
+        chunks=len(all_docs),
+        message=f"Successfully indexed {len(source_names)} file(s) ({len(all_docs)} chunks total). You can now ask questions about them."
     )
 
 

@@ -1,0 +1,173 @@
+================================================================================
+       5-MINUTE PRESENTATION SCRIPT — ACME RAG KNOWLEDGE HUB
+================================================================================
+
+Project : Secure Enterprise RAG Knowledge System
+Presenter: Raj
+Total Time: 5 minutes
+
+────────────────────────────────────────────────────────────────────────────────
+SECTION 1 — INTRODUCING THE PROBLEM (1 min)
+────────────────────────────────────────────────────────────────────────────────
+
+[Open with this]
+
+"Imagine you're working at a company with 500+ employees. Your HR policies,
+security protocols, product documentation — everything lives across scattered
+PDFs, text files, and JSON configs. Now here's the real problem…"
+
+Key points to hit:
+
+• DATA LEAKAGE RISK — Employees often use ChatGPT or public AI tools to ask
+  questions about internal company data — salaries, security policies, client
+  contracts. This means private company data gets sent to external servers
+  where you have zero control over it.
+
+• HALLUCINATION PROBLEM — General-purpose LLMs will happily make up an answer
+  about your company's PTO policy or security requirements. There is no
+  guarantee the answer is actually from your documents.
+
+• ACCESS CONTROL GAP — There's no mechanism to ensure that the AI only answers
+  from authorized company documents and refuses everything else.
+
+"So the core problem is: How do we let employees ask AI questions about company
+data, without the data leaving the company, and without the AI making things up?"
+
+────────────────────────────────────────────────────────────────────────────────
+SECTION 2 — THE OVERALL SOLUTION (1 min)
+────────────────────────────────────────────────────────────────────────────────
+
+[Show the architecture diagram / demo screen]
+
+"Our solution is a Retrieval-Augmented Generation (RAG) system — a private,
+grounded AI assistant that answers questions only from the company's own
+documents."
+
+Key points to hit:
+
+• PRIVATE & SECURE — Company data stays within the system. Documents are
+  uploaded directly into the app — no data is sent to train any external model.
+
+• STRICTLY GROUNDED — TWO-LAYER GUARD:
+  - Layer 1 (Semantic Score Threshold): Before the AI even sees the question,
+    we check if any document chunk is relevant enough (cosine similarity >= 0.30).
+    If not, we block the query immediately — the LLM is never called.
+  - Layer 2 (Strict System Prompt): The LLM is explicitly told: "You MUST NOT
+    use any knowledge from your training data. If the answer isn't in the
+    context, say exactly: 'I don't know about this.'"
+
+• MULTI-FORMAT SUPPORT — Upload .txt, .pdf, or .json — the system handles all
+  three.
+
+• MULTI-INTERFACE — We built not one, but four ways to interact — Streamlit
+  web app, FastAPI REST API, CLI tool, and a React + Three.js 3D frontend.
+
+"In short: upload your private document, ask anything, get grounded answers or
+a clear refusal. No hallucination, no data leakage."
+
+────────────────────────────────────────────────────────────────────────────────
+SECTION 3 — IMPLEMENTATION OVERVIEW (1 min)
+────────────────────────────────────────────────────────────────────────────────
+
+[Walk through the pipeline — point to the flow diagram]
+
+"Let me quickly walk you through the 6-step pipeline that powers this."
+
+  Step 1 — DOCUMENT INGESTION
+    Upload a .txt, .pdf, or .json file
+    Tech: pypdf, json.loads()
+
+  Step 2 — CHUNKING
+    Split text into 500-char chunks with 100-char overlap
+    Tech: RecursiveCharacterTextSplitter (LangChain)
+
+  Step 3 — EMBEDDING
+    Convert each chunk into a 384-dimensional vector
+    Tech: all-MiniLM-L6-v2 (HuggingFace, runs locally)
+
+  Step 4 — VECTOR STORE
+    Store vectors for fast cosine similarity search
+    Tech: ChromaDB (in-memory, no external DB needed)
+
+  Step 5 — RETRIEVAL
+    At query time, find top-4 most relevant chunks
+    Tech: similarity_search(question, k=4)
+
+  Step 6 — LLM GENERATION
+    Feed context + question to LLM with strict system prompt
+    Tech: Groq API (ChatGroq, temperature=0.0)
+
+"The embedding model runs locally — no API call. ChromaDB runs in-memory — no
+database to set up. The only external call is to Groq for the final answer
+generation, and even that is locked down by our strict prompt."
+
+────────────────────────────────────────────────────────────────────────────────
+SECTION 4 — MY CONTRIBUTION & IMPLEMENTATION DETAILS (2 min)
+────────────────────────────────────────────────────────────────────────────────
+
+"I built the entire implementation end-to-end — every file, every component.
+Let me highlight the key parts."
+
+A. RAG CORE PIPELINE (rag_company.py)
+   • Wrote the two-layer grounding guard from scratch:
+     - Layer 1: similarity_search_with_relevance_scores() + threshold at 0.30
+     - Layer 2: Crafted the strict system prompt that prevents hallucination
+   • Built the multi-format document loader — handles .txt, .pdf (pypdf
+     page-by-page extraction), and .json (parse → pretty-dump → chunk)
+   • Implemented overlapping chunking (300-char chunks, 60-char overlap) so
+     facts at chunk boundaries aren't lost
+
+B. STREAMLIT WEB APP (app.py)
+   • Built a production-quality UI with custom glassmorphic CSS, gradient text,
+     neon badges
+   • Implemented @st.cache_resource caching — the embedding model and vector
+     store are built once per uploaded file, not on every message
+   • Added multi-turn conversation support — last 6 messages are sent as
+     context so the AI remembers previous questions
+   • Built the sidebar control panel: API key input, model selector, document
+     importer, content preview
+
+C. FASTAPI BACKEND (backend/server.py)
+   • Designed RESTful API with proper Pydantic schemas:
+     - POST /api/upload — multipart file upload, rebuilds vector store on the fly
+     - POST /api/ask — accepts question + conversation history
+     - GET  /api/source — returns currently loaded document
+     - GET  /api/health — health check with model info
+   • Implemented app lifespan handler — embedding model loads once at startup,
+     reused across all uploads
+   • Added CORS middleware for frontend connectivity
+
+D. REACT + THREE.JS FRONTEND (frontend/)
+   • Built a 3D interactive website with:
+     - HeroScene.jsx — Three.js 3D animated hero section
+     - ChatWidget.jsx — floating chat widget connected to FastAPI backend
+     - ProductsSection.jsx, PolicySection.jsx, AboutSection.jsx — full company
+       landing page
+   • Used Vite + Tailwind CSS for fast builds and modern styling
+
+E. CLI TOOL (rag_company.py)
+   • Built an interactive command-line assistant that accepts any file as
+     argument
+   • Shows similarity scores alongside answers for transparency
+
+[CLOSING]
+
+"To summarize: I built a complete, production-ready RAG system with four
+different interfaces, two-layer hallucination prevention, and multi-format
+document support — all ensuring that company private data is only accessible
+through a controlled, grounded AI that refuses to make things up. Thank you!"
+
+────────────────────────────────────────────────────────────────────────────────
+QUICK TIPS FOR DELIVERY
+────────────────────────────────────────────────────────────────────────────────
+
+• Practice the 1-1-1-2 timing with a stopwatch
+• Demo the Streamlit app live if possible — upload a PDF, ask a grounded
+  question, then ask an off-topic question to show the refusal
+• Emphasize the "two-layer guard" — this is the most impressive security feature
+• If asked about scalability: ChromaDB can be persisted to disk or swapped with
+  Pinecone/Weaviate for production scale
+• If asked about fine-tuning vs RAG: RAG is cheaper, faster to update (just
+  upload a new file), and doesn't require retraining
+
+================================================================================

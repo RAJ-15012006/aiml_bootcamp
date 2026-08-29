@@ -234,25 +234,35 @@ def main():
         print("[ERROR] GROQ_API_KEY not found or invalid in .env file.")
         return
 
-    # Accept an optional file argument: python rag_company.py myfile.pdf
+    # Accept one or more file arguments: python rag_company.py file1.pdf file2.txt file3.json
     if len(sys.argv) > 1:
-        target_file = Path(sys.argv[1])
-        if not target_file.exists():
-            print(f"[ERROR] File not found: {target_file}")
-            return
+        target_files = []
+        for arg in sys.argv[1:]:
+            p = Path(arg)
+            if not p.exists():
+                print(f"[ERROR] File not found: {p}")
+                return
+            target_files.append(p)
     else:
-        target_file = COMPANY_FILE
+        target_files = [COMPANY_FILE]
+
+    source_label = " + ".join(f.name for f in target_files)
 
     print("=" * 60)
-    print(f"  RAG Knowledge-Base  (source: {target_file.name})")
+    print(f"  RAG Knowledge-Base  (source: {source_label})")
     print("=" * 60)
     print("Loading documents and building vector store …", flush=True)
 
-    docs = load_and_chunk_any(target_file)
-    vectorstore = build_vectorstore(docs)
+    all_docs = []
+    for tf in target_files:
+        docs = load_and_chunk_any(tf)
+        all_docs.extend(docs)
+        print(f"  ✓  {len(docs)} chunks from {tf.name}")
+
+    vectorstore = build_vectorstore(all_docs)
     llm = build_llm(api_key)
 
-    print(f"✓  {len(docs)} chunks indexed from {target_file.name}")
+    print(f"✓  {len(all_docs)} total chunks indexed from {len(target_files)} file(s)")
     print("✓  Vector store ready (embedding model: all-MiniLM-L6-v2)")
     print(f"✓  Groq LLM ready (model: {GROQ_MODEL})")
     print("\nType your question. Type 'exit' or 'quit' to stop.\n")
@@ -274,7 +284,7 @@ def main():
 
         print(f"\nAssistant: {result['answer']}")
         if result["grounded"]:
-            print(f"  [Source: {target_file.name} | top similarity score: {result['top_score']:.3f}]")
+            print(f"  [Source: {source_label} | top similarity score: {result['top_score']:.3f}]")
         print()
 
 

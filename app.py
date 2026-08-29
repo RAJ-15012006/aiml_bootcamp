@@ -312,26 +312,37 @@ with st.sidebar:
     )
 
     st.markdown("---")
-    st.markdown("### 📥 Import Document")
-    st.caption("Accepted: `.txt` · `.pdf` · `.json`")
+    st.markdown("### 📥 Import Documents")
+    st.caption("Accepted: `.txt` · `.pdf` · `.json` — upload up to 3 files at once")
 
-    # Multi-format file uploader
-    uploaded_file = st.file_uploader(
-        "Upload document",
+    # Multi-format, multi-file uploader
+    uploaded_files = st.file_uploader(
+        "Upload documents",
         type=["txt", "pdf", "json"],
-        help="Upload a .txt, .pdf, or .json file to use as the knowledge base."
+        accept_multiple_files=True,
+        help="Upload one or more .txt, .pdf, or .json files to use as the knowledge base."
     )
 
-    if uploaded_file is not None:
-        source_name = uploaded_file.name
-        ext = Path(source_name).suffix.lower()
-        ext_label = {"txt": "📄 TXT", "pdf": "📕 PDF", "json": "🗂 JSON"}.get(ext.lstrip("."), ext.upper())
-        with st.spinner(f"Extracting text from {ext_label}..."):
-            file_content = extract_text_from_file(uploaded_file)
-        if file_content:
-            st.success(f"{ext_label} loaded: `{source_name}`")
+    if uploaded_files:
+        all_texts = []
+        source_names = []
+        for uf in uploaded_files:
+            fname = uf.name
+            ext = Path(fname).suffix.lower()
+            ext_label = {"txt": "📄 TXT", "pdf": "📕 PDF", "json": "🗂 JSON"}.get(ext.lstrip("."), ext.upper())
+            with st.spinner(f"Extracting text from {ext_label} `{fname}`..."):
+                text = extract_text_from_file(uf)
+            if text:
+                all_texts.append(text)
+                source_names.append(fname)
+                st.success(f"{ext_label} loaded: `{fname}`")
+            else:
+                st.error(f"Could not extract text from `{fname}`. Skipped.")
+
+        if all_texts:
+            file_content = "\n\n".join(all_texts)
+            source_name = " + ".join(source_names)
         else:
-            st.error("Could not extract text. Please try another file.")
             source_name = COMPANY_FILE.name
             file_content = COMPANY_FILE.read_text(encoding="utf-8") if COMPANY_FILE.exists() else ""
     else:
