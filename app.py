@@ -243,12 +243,17 @@ def query_rag(
     model_name: str,
     chat_history: list[dict]
 ) -> dict:
-    # Retrieve top 4 relevant chunks
-    results = vectorstore.similarity_search(question, k=4)
-    if not results:
+    # Retrieve top 4 relevant chunks WITH scores for Layer 1 guard
+    scored_results = vectorstore.similarity_search_with_relevance_scores(question, k=4)
+    if not scored_results:
         return {"answer": FALLBACK_MSG, "grounded": False}
 
-    context = "\n\n---\n\n".join(doc.page_content for doc in results)
+    # Layer 1: Score threshold guard — skip LLM if nothing is relevant
+    top_score = scored_results[0][1]
+    if top_score < SCORE_THRESHOLD:
+        return {"answer": FALLBACK_MSG, "grounded": False}
+
+    context = "\n\n---\n\n".join(doc.page_content for doc, _ in scored_results)
 
     # Build messages with System prompt + Context + History + New Question
     messages = [
@@ -269,9 +274,21 @@ def query_rag(
 
     messages.append(HumanMessage(content=question))
 
-    llm = ChatGroq(model=model_name, temperature=0.0, api_key=api_key)
-    response = llm.invoke(messages)
-    answer = response.content.strip()
+    try:
+        llm = ChatGroq(model=model_name, temperature=0.0, api_key=api_key)
+        response = llm.invoke(messages)
+        answer = response.content.strip()
+    except Exception as e:
+        err_msg = str(e).lower()
+        if "rate_limit" in err_msg or "rate limit" in err_msg or "429" in err_msg:
+            return {
+                "answer": "⏳ Rate limit reached. The Groq API free tier has a request limit. Please wait a minute and try again.",
+                "grounded": False
+            }
+        return {
+            "answer": f"⚠️ An error occurred while contacting the AI: {e}",
+            "grounded": False
+        }
 
     lower = answer.lower()
     is_grounded = not (
